@@ -11,14 +11,14 @@ import { SYSTEMVERILOG_KEYWORDS } from '../ctags/providers/keywords';
 export interface BufferSymbol {
     name: string; type: string; line: number; endLine: number;
     parentScope: string; parentType: string; outlineDetail?: string; typeRef?: string;
-    offset: number;
+    offset: number; scopeStart?: number; scopeEnd?: number;
     column?: number; endColumn?: number;
 }
 export interface BufferDelta {
     start: number; end: number; oldEnd: number; offsetDelta: number; lineDelta: number;
     added: BufferSymbol[]; moduleSymbols: BufferSymbol[];
     symbolsUnchanged?: boolean;
-    scopeRename?: { start: number; end: number; name: string };
+    scopeRename?: { start: number; end: number; previous: string; name: string };
     oldEndPoint?: Parser.Point; newEndPoint?: Parser.Point;
 }
 const skip = new Set(['continuous_assign', 'blocking_assignment', 'nonblocking_assignment',
@@ -35,11 +35,80 @@ const ready = (async () => {
     await Parser.init(); parser = new Parser(); parser.setLanguage(await Parser.Language.load(getVerilogWasmPath()));
     initialized = true;
 })();
+
+function instantiationType(node: Parser.SyntaxNode): string | undefined {
+    const first = node.namedChild(0);
+    if (!first) { return undefined; }
+    // checker/module identifiers may be split into `package_scope` and the
+    // unqualified identifier. Preserve both instead of reporting only `pkg::`.
+    if (/_scope$/.test(first.type)) {
+        const identifier = node.namedChild(1);
+        return identifier && /identifier$/.test(identifier.type) ? first.text + identifier.text : undefined;
+    }
+    return first.text;
+}
+
+interface DeclarationKind { type: string; identifier?: Parser.SyntaxNode; container?: boolean; lexical?: boolean }
+
+function firstDescendant(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | undefined {
+    return node.type === type ? node : node.descendantsOfType(type)[0];
+}
+
+/** Map syntax declarations to the same broad symbol kinds exposed by ctags. */
+function declarationKind(node: Parser.SyntaxNode): DeclarationKind | undefined {
+    const descendant = (type: string) => firstDescendant(node, type);
+    switch (node.type) {
+        case 'function_declaration': return { type: 'function', identifier: descendant('function_identifier'), container: true, lexical: true };
+        case 'task_declaration': return { type: 'task', identifier: descendant('task_identifier'), container: true, lexical: true };
+        case 'function_prototype': return { type: 'prototype', identifier: descendant('function_identifier'), container: true, lexical: true };
+        case 'task_prototype': return { type: 'prototype', identifier: descendant('task_identifier'), container: true, lexical: true };
+        case 'class_declaration': return { type: 'class', identifier: descendant('class_identifier'), container: true, lexical: true };
+        case 'checker_declaration': return { type: 'checker', identifier: descendant('checker_identifier'), container: true, lexical: true };
+        case 'interface_declaration': return { type: 'interface', identifier: descendant('interface_identifier'), container: true, lexical: true };
+        case 'package_declaration': return { type: 'package', identifier: descendant('package_identifier'), container: true, lexical: true };
+        case 'program_declaration': return { type: 'program', identifier: descendant('program_identifier'), container: true, lexical: true };
+        case 'covergroup_declaration': return { type: 'covergroup', identifier: descendant('covergroup_identifier'), container: true, lexical: true };
+        case 'property_declaration': return { type: 'property', identifier: descendant('property_identifier'), container: true };
+        case 'sequence_declaration': return { type: 'sequence', identifier: node.namedChildren.find(child => /identifier$/.test(child.type)), container: true };
+        case 'type_declaration':
+            return { type: 'typedef', identifier: [...node.namedChildren].reverse().find(child => /identifier$/.test(child.type)), container: true };
+        case 'modport_item': return { type: 'modport', identifier: descendant('modport_identifier'), container: true };
+        case 'enum_name_declaration': return { type: 'constant', identifier: descendant('enum_identifier') };
+        case 'text_macro_definition': return { type: 'define', identifier: descendant('text_macro_name') };
+        case 'concurrent_assertion_item': {
+            const identifier = node.namedChild(0);
+            return identifier && /identifier$/.test(identifier.type) ? { type: 'assert', identifier } : undefined;
+        }
+        case 'seq_block': {
+            const identifier = node.namedChildren.find(child => /identifier$/.test(child.type));
+            return identifier ? { type: 'block', identifier, container: true, lexical: true } : undefined;
+        }
+        case 'generate_block': {
+            const identifier = descendant('generate_block_identifier');
+            return identifier ? { type: 'block', identifier, container: true, lexical: true } : undefined;
+        }
+        case 'ansi_port_declaration':
+        case 'tf_port_item1': return { type: 'port', identifier: descendant('port_identifier') };
+        case 'checker_port_item': return { type: 'port', identifier: descendant('formal_port_identifier') };
+    }
+}
+
+function variableKind(node: Parser.SyntaxNode, declaration?: Parser.SyntaxNode): string {
+    for (let parent = node.parent; parent && parent.id !== declaration?.id; parent = parent.parent) {
+        if (parent.type === 'struct_union_member') { return 'member'; }
+    }
+    return /^\s*event\b/.test(declaration?.text ?? '') ? 'event' : 'register';
+}
+
 /** Iterative DFS avoids JavaScript stack/argument limits in generated HDL. */
-function collect(root: Parser.SyntaxNode, scope: string): BufferSymbol[] {
+function collect(root: Parser.SyntaxNode, scope: string, parentStart?: number, parentEnd?: number): BufferSymbol[] {
     const result: BufferSymbol[] = [];
-    type Work = { node: Parser.SyntaxNode; declaration?: Parser.SyntaxNode; siblings?: boolean; describeFrom?: number };
-    const work: Work[] = [{ node: root }];
+    type Work = { node: Parser.SyntaxNode; declaration?: Parser.SyntaxNode; scope: string; scopeType: string;
+        scopeStart?: number; scopeEnd?: number;
+        siblings?: boolean; describeFrom?: number };
+    const work: Work[] = [{ node: root, scope, scopeType: scope ? 'module' : '',
+        scopeStart: scope ? parentStart ?? root.startIndex : undefined,
+        scopeEnd: scope ? parentEnd ?? root.endIndex : undefined }];
     while (work.length) {
         const item = work.pop();
         const node = item.node;
@@ -55,37 +124,103 @@ function collect(root: Parser.SyntaxNode, scope: string): BufferSymbol[] {
         }
         const sibling = item.siblings && node.nextNamedSibling;
         if (sibling) {
-            work.push({ node: sibling, declaration: item.declaration, siblings: true });
+            work.push({ node: sibling, declaration: item.declaration, scope: item.scope, scopeType: item.scopeType,
+                scopeStart: item.scopeStart, scopeEnd: item.scopeEnd, siblings: true });
         }
         const type = node.type;
-        if (skip.has(type) || type === 'ERROR' ||
-            ['module_header', 'module_ansi_header', 'module_nonansi_header', 'port_declaration'].includes(type)) { continue; }
+        // An ERROR node can still contain complete declarations and instances.
+        // Walk its named children and validate the concrete declaration below;
+        // skipping the whole subtree made valid instances disappear while the
+        // user was typing an unrelated incomplete statement.
+        if (type === 'port_declaration') {
+            for (const identifier of node.descendantsOfType('port_identifier')) {
+                result.push({ name: identifier.text, type: 'port', offset: identifier.startIndex,
+                    line: identifier.startPosition.row, endLine: identifier.endPosition.row,
+                    column: identifier.startPosition.column, endColumn: identifier.endPosition.column,
+                    parentScope: item.scope, parentType: item.scopeType });
+            }
+            continue;
+        }
+        if (skip.has(type) || ['module_header', 'module_ansi_header', 'module_nonansi_header'].includes(type)) { continue; }
         let declaration = item.declaration;
         if (['data_declaration', 'net_declaration'].includes(type)) {
             if (node.hasError()) { continue; }
             declaration = node;
-            work.push({ node, describeFrom: result.length });
+            work.push({ node, scope: item.scope, scopeType: item.scopeType,
+                scopeStart: item.scopeStart, scopeEnd: item.scopeEnd, describeFrom: result.length });
         }
-        const kind = kinds[type];
+        const declared = declarationKind(node);
+        let kind = declared?.type ?? kinds[type];
         if (kind) {
-            const identifier = node.namedChild(0);
-            if (!identifier || !/identifier$/.test(identifier.type) && identifier.type !== 'name_of_instance' || reserved.has(identifier.text)) { continue; }
-            const symbol: BufferSymbol = { name: identifier.text, type: kind, offset: identifier.startIndex,
-                line: identifier.startPosition.row, endLine: identifier.endPosition.row,
-                column: identifier.startPosition.column, endColumn: identifier.endPosition.column, parentScope: scope, parentType: 'module' };
-            if (kind === 'instance') {
-                let parent = node.parent;
-                while (parent && !/instantiation$/.test(parent.type)) { parent = parent.parent; }
-                if (!parent || parent.hasError()) { continue; }
-                symbol.typeRef = parent.namedChild(0)?.text;
-            } else if ((kind === 'register' || kind === 'net') && !declaration) { continue; }
-            result.push(symbol);
-        } else {
-            const child = node.firstNamedChild;
-            if (child) { work.push({ node: child, declaration, siblings: true }); }
+            const identifier = declared?.identifier ?? node.namedChild(0);
+            const valid = identifier && (declared || /identifier$/.test(identifier.type) || identifier.type === 'name_of_instance') &&
+                !reserved.has(identifier.text);
+            if (valid) {
+                if (kind === 'register') { kind = variableKind(node, declaration); }
+                const symbol: BufferSymbol = { name: identifier.text, type: kind, offset: identifier.startIndex,
+                    line: identifier.startPosition.row, endLine: declared?.container ? node.endPosition.row : identifier.endPosition.row,
+                    column: identifier.startPosition.column, endColumn: identifier.endPosition.column,
+                    parentScope: item.scope, parentType: item.scopeType,
+                    scopeStart: item.scopeStart, scopeEnd: item.scopeEnd };
+                if (kind === 'instance') {
+                    let parent = node.parent;
+                    let hierarchical: Parser.SyntaxNode | undefined;
+                    while (parent && !/instantiation$/.test(parent.type)) {
+                        if (parent.type === 'hierarchical_instance' && !parent.hasError()) { hierarchical = parent; }
+                        parent = parent.parent;
+                    }
+                    if (parent && !parent.hasError()) {
+                        symbol.typeRef = instantiationType(parent);
+                    } else if (hierarchical) {
+                        // A later sibling can make the shared instantiation (or the
+                        // whole module) an ERROR even though this instance already
+                        // has a complete port list. Recover the type immediately
+                        // before the first hierarchical instance.
+                        let type = hierarchical.previousNamedSibling;
+                        if (type?.type === 'parameter_value_assignment') { type = type.previousNamedSibling; }
+                        if (parent) { symbol.typeRef = instantiationType(parent); }
+                        if (!symbol.typeRef && type && /identifier$/.test(type.type) && type.type !== 'instance_identifier') {
+                            symbol.typeRef = type.text;
+                        }
+                    }
+                    if (!symbol.typeRef) { kind = undefined; }
+                } else if ((kind === 'register' || kind === 'net') && !declaration) { kind = undefined; }
+                if (kind) { result.push(symbol); }
+                }
+        }
+        const child = node.firstNamedChild;
+        if (child) {
+            const childScope = declared?.container ? (item.scope ? `${item.scope}.${identifierText(declared)}` : identifierText(declared)) : item.scope;
+            work.push({ node: child, declaration, scope: childScope, scopeType: declared?.container ? declared.type : item.scopeType,
+                scopeStart: declared?.lexical ? node.startIndex : item.scopeStart,
+                scopeEnd: declared?.lexical ? node.endIndex : item.scopeEnd, siblings: true });
         }
     }
     return result;
+}
+
+function identifierText(kind: DeclarationKind): string {
+    return kind.identifier?.text ?? '';
+}
+
+/** Modules have richer models below; collect every other compilation unit and macro directly. */
+function fileRecords(tree: Parser.Tree, modules: VerilogModule[]): BufferSymbol[] {
+    const symbols: BufferSymbol[] = [];
+    for (const node of tree.rootNode.namedChildren) {
+        if (!['module_declaration', 'comment', 'ERROR'].includes(node.type)) { symbols.push(...collect(node, '')); }
+    }
+    // Error recovery can expose a broken module body as compilation-unit items.
+    // Recovered module models own those offsets and add them with the right scope below.
+    const ordered = [...modules].sort((a, b) => a.start - b.start);
+    return symbols.filter(symbol => {
+        let low = 0; let high = ordered.length;
+        while (low < high) {
+            const middle = (low + high) >>> 1;
+            if (ordered[middle].start <= symbol.offset) { low = middle + 1; } else { high = middle; }
+        }
+        const owner = ordered[low - 1];
+        return !owner || symbol.offset >= owner.end;
+    });
 }
 
 function recoveredSignals(source: string, module: VerilogModule, text: BufferText): BufferSymbol[] {
@@ -145,7 +280,9 @@ function bodyItem(tree: Parser.Tree, offset: number): Parser.SyntaxNode | undefi
     return node?.parent?.type === 'module_declaration' ? node : undefined;
 }
 const structuralTypes = ['module_header', 'module_ansi_header', 'module_nonansi_header', 'port_declaration',
-    'parameter_declaration', 'module_declaration', 'interface_declaration', 'package_declaration', 'program_declaration'];
+    'parameter_declaration', 'module_declaration', 'interface_declaration', 'package_declaration', 'program_declaration',
+    'function_declaration', 'task_declaration', 'class_declaration', 'covergroup_declaration', 'property_declaration',
+    'sequence_declaration', 'type_declaration', 'modport_declaration', 'checker_declaration'];
 const proceduralTypes = ['always_construct', 'initial_construct', 'function_declaration', 'task_declaration'];
 const unitTypes = ['module_declaration', 'interface_declaration', 'package_declaration', 'program_declaration'];
 function structural(node: Parser.SyntaxNode): boolean {
@@ -186,7 +323,7 @@ function extractScopes(tree: Parser.Tree, text: BufferText, modules: VerilogModu
 }
 
 function moduleRecords(module: VerilogModule, node: Parser.SyntaxNode | undefined, text: BufferText, recover = true,
-    positions = models.symbolPositions(module)): BufferSymbol[] {
+    positions = models.symbolPositions(module), recoveryRecords?: BufferSymbol[], recoverySource?: string): BufferSymbol[] {
     const symbols: BufferSymbol[] = [];
     symbols.push(moduleSymbol(module, text));
     for (const port of module.ports) {
@@ -207,16 +344,17 @@ function moduleRecords(module: VerilogModule, node: Parser.SyntaxNode | undefine
         symbols.push({ name: parameter.name, type: 'constant', offset, line, endLine: line,
             column: location?.column, endColumn: location?.endColumn, parentScope: module.name, parentType: 'module' });
     }
-    if (node) {
-        const records = collect(node, module.name);
+    if (node || recoveryRecords) {
+        const records = node ? collect(node, module.name, module.start, module.end) : recoveryRecords.map(record =>
+            ({ ...record, parentScope: module.name, parentType: 'module', scopeStart: module.start, scopeEnd: module.end }));
         const known = new Set(symbols.map(symbol => `${symbol.offset}:${symbol.type}`));
         for (const record of records) {
             if (known.has(`${record.offset}:${record.type}`)) { continue; }
             symbols.push(record);
         }
-        if (node.hasError()) {
+        if (!node || node.hasError()) {
             const knownSignals = new Set(symbols.map(symbol => `${symbol.offset}:${symbol.type}`));
-            for (const symbol of recoveredSignals(text.toString(), module, text)) {
+            for (const symbol of recoveredSignals(recoverySource ?? text.toString(), module, text)) {
                 if (!knownSignals.has(`${symbol.offset}:${symbol.type}`)) { symbols.push(symbol); }
             }
         }
@@ -293,7 +431,7 @@ function localUpdate(previous: State, tree: Parser.Tree, text: BufferText, prefi
             proceduralRanges.push({ start: node.startIndex, end: node.endIndex });
         }
         if (proceduralTypes.includes(item.type)) { proceduralRanges.push({ start: item.startIndex, end: item.endIndex }); }
-        for (const symbol of collect(item, module.name)) {
+        for (const symbol of collect(item, module.name, ancestor.startIndex, ancestor.endIndex)) {
             if (!seen.has(symbol.offset)) {
                 added.push(symbol);
                 seen.add(symbol.offset);
@@ -466,7 +604,8 @@ async function contextUpdate(previous: State, tree: Parser.Tree, text: BufferTex
     const moduleSymbols = modules.map(model => moduleSymbol(model, text));
     return { modules, extraction, flatModules: extraction === 'header' || node.descendantsOfType(unitTypes).length === 1,
         delta: { start: module.start, end, oldEnd, offsetDelta, lineDelta, added, moduleSymbols,
-        scopeRename: extraction === 'header' && updated.name !== module.name ? { start: module.bodyStart, end: module.end, name: updated.name } : undefined } };
+        scopeRename: extraction === 'header' && updated.name !== module.name ?
+            { start: module.bodyStart, end: module.end, previous: module.name, name: updated.name } : undefined } };
 }
 
 // One queue avoids sharing a WASM parser across overlapping initialization/extraction requests.
@@ -580,10 +719,27 @@ parentPort.on('message', message => {
         const source = text.toString();
         const moduleModels = await models.extract(tree, source, message.filePath);
         const modeled = performance.now();
-        const symbols: BufferSymbol[] = [];
+        const symbols: BufferSymbol[] = fileRecords(tree, moduleModels);
         const moduleNodes = new Map(tree.rootNode.namedChildren.filter(node => node.type === 'module_declaration').map(node => [node.startIndex, node]));
+        let recoveryRecords: Map<number, BufferSymbol[]> | undefined;
+        if (moduleModels.some(module => !moduleNodes.has(module.start))) {
+            recoveryRecords = new Map();
+            const ordered = [...moduleModels].sort((a, b) => a.start - b.start);
+            for (const record of collect(tree.rootNode, '')) {
+                let low = 0; let high = ordered.length;
+                while (low < high) {
+                    const middle = (low + high) >>> 1;
+                    if (ordered[middle].start <= record.offset) { low = middle + 1; } else { high = middle; }
+                }
+                const owner = ordered[low - 1];
+                if (!owner || record.offset < owner.bodyStart || record.offset >= owner.end) { continue; }
+                const records = recoveryRecords.get(owner.start) ?? [];
+                records.push(record); recoveryRecords.set(owner.start, records);
+            }
+        }
         for (const module of moduleModels) {
-            for (const symbol of moduleRecords(module, moduleNodes.get(module.start), text)) { symbols.push(symbol); }
+            for (const symbol of moduleRecords(module, moduleNodes.get(module.start), text, true,
+                models.symbolPositions(module), recoveryRecords?.get(module.start), source)) { symbols.push(symbol); }
         }
         const { scopes, scopeMode } = extractScopes(tree, text, moduleModels, moduleNodes);
         states.set(message.filePath, { text, version: message.version, tree, modules: moduleModels, scopes, scopeMode });

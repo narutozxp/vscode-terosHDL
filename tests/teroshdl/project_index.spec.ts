@@ -104,6 +104,26 @@ describe('Saved file cache and project module index', () => {
         expect((await index.modules('main')).map(module => module.name)).toEqual(['renamed']);
         index.dispose();
     });
+
+    it('uses the module-only parser in live mode and restores the legacy symbol path when disabled', async () => {
+        const file = write(directory, 'child.sv', '  module child(input clk); endmodule');
+        const load = jest.fn(async () => []); cache = new FileSymbolCache(load);
+        const index = new ProjectSymbolIndex(cache, (_file, error) => { throw error; });
+        index.setFiles('main', [file]);
+        const live = await index.modules('main', true);
+        expect(live[0].ports.map(port => port.name)).toEqual(['clk']);
+        expect(cache.moduleColumn(live[0])).toBe(9);
+        expect(load).not.toHaveBeenCalled();
+        await index.modules('main', true);
+        expect(load).not.toHaveBeenCalled();
+
+        // Switching the feature off deliberately returns to the original full snapshot path.
+        const legacy = await index.modules('main', false);
+        expect(legacy.map(module => module.name)).toEqual(['child']);
+        expect(legacy[0]).toBe(live[0]);
+        expect(load).toHaveBeenCalledTimes(1);
+        index.dispose();
+    });
 });
 
 describe('Module interfaces and instance connection contexts', () => {

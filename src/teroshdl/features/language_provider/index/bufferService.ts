@@ -30,10 +30,22 @@ export function applyBufferDelta(previous: BufferSymbol[], delta: BufferDelta): 
                 symbol.column + delta.newEndPoint.column - delta.oldEndPoint.column : symbol.column;
             const endColumn = follows && delta.oldEndPoint && delta.newEndPoint && symbol.endLine === delta.oldEndPoint.row && symbol.endColumn !== undefined ?
                 symbol.endColumn + delta.newEndPoint.column - delta.oldEndPoint.column : symbol.endColumn;
-            const updated = follows && (delta.offsetDelta || delta.lineDelta || column !== symbol.column || endColumn !== symbol.endColumn) ?
-                { ...symbol, offset: symbol.offset + delta.offsetDelta, line: symbol.line + delta.lineDelta,
-                    endLine: symbol.endLine + delta.lineDelta, column, endColumn } : symbol;
-            return renamed ? { ...updated, parentScope: delta.scopeRename.name } : updated;
+            const scopeStart = symbol.scopeStart !== undefined && symbol.scopeStart >= delta.oldEnd ?
+                symbol.scopeStart + delta.offsetDelta : symbol.scopeStart;
+            const scopeEnd = symbol.scopeEnd !== undefined && symbol.scopeEnd >= delta.oldEnd ?
+                symbol.scopeEnd + delta.offsetDelta : symbol.scopeEnd;
+            const shifted = follows && (delta.offsetDelta || delta.lineDelta || column !== symbol.column || endColumn !== symbol.endColumn);
+            const updated = shifted || scopeStart !== symbol.scopeStart || scopeEnd !== symbol.scopeEnd ?
+                { ...symbol, offset: follows ? symbol.offset + delta.offsetDelta : symbol.offset,
+                    line: follows ? symbol.line + delta.lineDelta : symbol.line,
+                    endLine: follows ? symbol.endLine + delta.lineDelta : symbol.endLine,
+                    column, endColumn,
+                    ...(symbol.scopeStart !== undefined ? { scopeStart } : {}),
+                    ...(symbol.scopeEnd !== undefined ? { scopeEnd } : {}) } : symbol;
+            if (!renamed) { return updated; }
+            const nested = symbol.parentScope.startsWith(delta.scopeRename.previous + '.');
+            return { ...updated, parentScope: delta.scopeRename.name +
+                (nested ? symbol.parentScope.slice(delta.scopeRename.previous.length) : '') };
         }
     };
     let left = next();

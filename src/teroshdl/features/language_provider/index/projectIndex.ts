@@ -1,11 +1,12 @@
-import { FileSnapshot, FileSymbolCache, fileKey } from './fileCache';
+import { FileSymbolCache, fileKey } from './fileCache';
 import { VerilogModule } from 'colibri/parser/ts_verilog/project_model';
 
 interface ProjectState {
     files: Set<string>;
-    snapshots: Map<string, FileSnapshot>;
+    snapshots: Map<string, VerilogModule[]>;
     dirty: Set<string>;
     failed: Set<string>;
+    moduleOnly?: boolean;
     pending?: Promise<void>;
 }
 
@@ -36,9 +37,14 @@ export class ProjectSymbolIndex {
         project.files = next;
     }
 
-    async modules(projectId: string): Promise<VerilogModule[]> {
+    async modules(projectId: string, moduleOnly = false): Promise<VerilogModule[]> {
         const project = this.projects.get(projectId);
         if (!project) { return []; }
+        if (project.moduleOnly !== moduleOnly) {
+            project.moduleOnly = moduleOnly;
+            project.snapshots.clear();
+            for (const file of project.files) { project.dirty.add(file); }
+        }
         for (const file of project.failed) { project.dirty.add(file); }
         while (project.pending || project.dirty.size > 0) {
             if (!project.pending) {
@@ -46,9 +52,9 @@ export class ProjectSymbolIndex {
                 project.dirty.clear();
                 const work = Promise.all(files.map(async file => {
                     try {
-                        const snapshot = await this.cache.get(file);
+                        const modules = moduleOnly ? await this.cache.getModules(file) : (await this.cache.get(file)).modules;
                         if (project.files.has(file) && !project.dirty.has(file)) {
-                            project.snapshots.set(file, snapshot); project.failed.delete(file);
+                            project.snapshots.set(file, modules); project.failed.delete(file);
                         }
                     } catch (error) {
                         project.snapshots.delete(file);
@@ -60,7 +66,7 @@ export class ProjectSymbolIndex {
             }
             await project.pending;
         }
-        return [...project.snapshots.values()].flatMap(snapshot => snapshot.modules);
+        return [...project.snapshots.values()].flat();
     }
 
     dispose(): void { this.subscription.dispose(); this.projects.clear(); }

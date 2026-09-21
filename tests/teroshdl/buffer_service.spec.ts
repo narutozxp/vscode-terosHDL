@@ -1,5 +1,5 @@
 import * as path from 'path';
-import { getCompletionScopes } from '../../src/teroshdl/features/language_provider/ctags/providers/completionScopes';
+import { getCompletionScopes, getVisibleCompletionSymbols } from '../../src/teroshdl/features/language_provider/ctags/providers/completionScopes';
 
 // Exercise the actual compiled worker and WASM, not a mocked parser.
 const { BufferLanguageService } = require('../../out/teroshdl/features/language_provider/index/bufferService');
@@ -34,6 +34,39 @@ describe('Live buffer parsing', () => {
         const snapshot = await service.get(document);
         expect(snapshot.symbols.find((symbol: any) => symbol.name === 'count').outlineDetail).toBe('reg [7:0]');
         expect(snapshot.modules.map((module: any) => module.name)).toEqual(['top']);
+    });
+    it('keeps complete instances while another body statement is incomplete', async () => {
+        const document = doc('module top;\nchild u_child();\nwire value;\nendmodule');
+        await service.get(document);
+        edit(document, document.source.replace('endmodule', 'unfinished_token\nendmodule'));
+        const snapshot = await service.get(document);
+        expect(snapshot.symbols.filter((symbol: any) => symbol.type === 'instance')).toEqual([
+            expect.objectContaining({ name: 'u_child', typeRef: 'child', parentScope: 'top' })
+        ]);
+        expect(snapshot.symbols.find((symbol: any) => symbol.name === 'value')).toMatchObject({ type: 'net', parentScope: 'top' });
+    });
+    it('assigns recovered instances to the correct module in a partly broken multi-module file', async () => {
+        const document = doc('module first;\nchild first_instance();\nendmodule\n' +
+            'module second;\nother second_instance();\nassign value =\nendmodule');
+        const snapshot = await service.get(document);
+        expect(snapshot.symbols.filter((symbol: any) => symbol.type === 'instance').map((symbol: any) =>
+            [symbol.name, symbol.typeRef, symbol.parentScope])).toEqual([
+            ['first_instance', 'child', 'first'], ['second_instance', 'other', 'second']
+        ]);
+    });
+    it('keeps complete instances before an incomplete sibling in the same statement', async () => {
+        const document = doc('module top;\nchild #(.WIDTH(8)) complete(), unfinished(\nendmodule');
+        const snapshot = await service.get(document);
+        expect(snapshot.symbols.filter((symbol: any) => symbol.type === 'instance')).toEqual([
+            expect.objectContaining({ name: 'complete', typeRef: 'child', parentScope: 'top' })
+        ]);
+    });
+    it('preserves package-qualified instance types during live parsing', async () => {
+        const document = doc('module top;\npkg::child qualified_instance();\nif (\nendmodule');
+        const snapshot = await service.get(document);
+        expect(snapshot.symbols.filter((symbol: any) => symbol.type === 'instance')).toEqual([
+            expect.objectContaining({ name: 'qualified_instance', typeRef: 'pkg::child', parentScope: 'top' })
+        ]);
     });
     it('does not index keywords and assignments misclassified by grammar error recovery', async () => {
         const document = doc(`module top(input clk, input rst, input sel);
@@ -532,6 +565,64 @@ endmodule`);
             if (source === 'module top(input clk); reg a; endmodule') { expect(snapshot.timing.scopeMode).toBe('syntax'); }
             service.close(document);
         }
+    });
+
+    it('indexes advanced SystemVerilog declarations without ctags', async () => {
+        const source = '`define WIDTH 8\n' +
+            'package pkg;\n' +
+            'typedef enum logic [1:0] {IDLE, RUN} state_t;\n' +
+            'typedef struct packed {logic [7:0] data;} packet_t;\n' +
+            'function automatic logic [7:0] add(input logic [7:0] a); logic local_value; add=a; endfunction\n' +
+            'task drive(input packet_t p); endtask\n' +
+            'class driver; int count; function void run(); endfunction endclass\n' +
+            'endpackage\n' +
+            'interface bus_if(input logic clk); logic valid; modport master(output valid); endinterface\n' +
+            'program test; initial begin end endprogram\n' +
+            'class global_driver; extern function void start(int mode); endclass\n' +
+            'checker valid_check(input logic enabled); endchecker\n' +
+            'module top; event done; property ready; 1; endproperty sequence beat; 1; endsequence ' +
+            'covergroup samples; endgroup endmodule';
+        const snapshot = await service.get(doc(source));
+        const symbols = new Map<string, any>(snapshot.symbols.map((symbol: any) => [`${symbol.type}:${symbol.name}`, symbol]));
+        for (const key of ['define:WIDTH', 'package:pkg', 'typedef:state_t', 'constant:IDLE', 'constant:RUN',
+            'typedef:packet_t', 'member:data', 'function:add', 'port:a', 'register:local_value', 'task:drive', 'port:p',
+            'class:driver', 'register:count', 'function:run', 'interface:bus_if', 'port:clk', 'register:valid',
+            'modport:master', 'program:test', 'class:global_driver', 'prototype:start', 'port:mode',
+            'checker:valid_check', 'port:enabled', 'module:top', 'event:done', 'property:ready', 'sequence:beat',
+            'covergroup:samples']) {
+            expect(symbols.has(key)).toBe(true);
+        }
+        expect(symbols.get('function:add').parentScope).toBe('pkg');
+        expect(symbols.get('port:a').parentScope).toBe('pkg.add');
+        expect(symbols.get('member:data').parentScope).toBe('pkg.packet_t');
+        expect(symbols.get('function:run').parentScope).toBe('pkg.driver');
+        expect(symbols.get('modport:master').parentScope).toBe('bus_if');
+        expect(symbols.get('property:ready').parentScope).toBe('top');
+    });
+
+    it('refreshes advanced symbols and nested scopes after an incremental edit', async () => {
+        const document = doc('module top; function int old_name(input int arg); int local_value; return arg; endfunction endmodule');
+        await service.get(document);
+        edit(document, document.source.replace('old_name', 'new_name'));
+        const snapshot = await service.get(document);
+        expect(snapshot.symbols.some((symbol: any) => symbol.name === 'old_name')).toBe(false);
+        expect(snapshot.symbols.find((symbol: any) => symbol.name === 'new_name').type).toBe('function');
+        expect(snapshot.symbols.find((symbol: any) => symbol.name === 'arg').parentScope).toBe('top.new_name');
+        expect(snapshot.symbols.find((symbol: any) => symbol.name === 'local_value').parentScope).toBe('top.new_name');
+    });
+
+    it('limits function arguments and locals to their parent container', async () => {
+        const source = 'module top;\n' +
+            'function int first(input int value); int temporary; return value; endfunction\n' +
+            'function int second(input int value); int temporary; return value; endfunction\n' +
+            'endmodule';
+        const snapshot = await service.get(doc(source));
+        const first = getVisibleCompletionSymbols(snapshot.symbols, snapshot.scopes, source.indexOf('return value'));
+        const second = getVisibleCompletionSymbols(snapshot.symbols, snapshot.scopes, source.lastIndexOf('return value'));
+        expect(first.filter((symbol: any) => symbol.name === 'value').map((symbol: any) => symbol.parentScope)).toEqual(['top.first']);
+        expect(first.filter((symbol: any) => symbol.name === 'temporary').map((symbol: any) => symbol.parentScope)).toEqual(['top.first']);
+        expect(second.filter((symbol: any) => symbol.name === 'value').map((symbol: any) => symbol.parentScope)).toEqual(['top.second']);
+        expect(second.filter((symbol: any) => symbol.name === 'temporary').map((symbol: any) => symbol.parentScope)).toEqual(['top.second']);
     });
 
 });

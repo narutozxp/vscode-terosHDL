@@ -103,10 +103,8 @@ export class ProjectLanguageService {
     async modules(document: vscode.TextDocument): Promise<VerilogModule[]> {
         if (this.disposed || document.isClosed || document.uri.scheme !== 'file') { return []; }
         const project = await this.project(document);
-        this.index.setFiles(project.id, project.files);
-        const models = await this.index.modules(project.id);
-        // Every open project file can supply an unsaved interface to consumers in another file.
         const live = getIndexingSettings().liveParsing;
+        // Every open project file can supply an unsaved interface to consumers in another file.
         const membership = new Set(project.files.map(fileKey));
         const overlays = new Map<string, vscode.TextDocument>();
         if (live) {
@@ -117,6 +115,10 @@ export class ProjectLanguageService {
             }
         }
         overlays.set(fileKey(document.uri.fsPath), document);
+        // Live overlays already provide these modules. Do not parse their saved
+        // copies again as part of the project index.
+        this.index.setFiles(project.id, live ? project.files.filter(file => !overlays.has(fileKey(file))) : project.files);
+        const models = await this.index.modules(project.id, live);
         const local = await Promise.all([...overlays.values()].map(open => this.bufferModules(open, live)));
         return [...models.filter(model => !overlays.has(fileKey(model.filePath))), ...local.flat()];
     }

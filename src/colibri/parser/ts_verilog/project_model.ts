@@ -58,8 +58,10 @@ export class VerilogProjectParser {
     private parser?: Parser;
     private initializing?: Promise<void>;
     private positions = new WeakMap<VerilogModule, ModuleSymbolPositions>();
+    private modulePositions = new WeakMap<VerilogModule, ModuleSymbolPosition>();
 
     symbolPositions(module: VerilogModule): ModuleSymbolPositions | undefined { return this.positions.get(module); }
+    modulePosition(module: VerilogModule): ModuleSymbolPosition | undefined { return this.modulePositions.get(module); }
 
     private init(): Promise<void> {
         if (!this.initializing) {
@@ -191,6 +193,7 @@ export class VerilogProjectParser {
                     line: identifier.startPosition.row, bodyStart,
                     proceduralRanges, ports, parameters };
                 this.positions.set(model, positions);
+                this.modulePositions.set(model, position(identifier));
                 return [model];
             });
             // A half-typed body statement can make the grammar classify an entire module as ERROR.
@@ -216,6 +219,13 @@ export class VerilogProjectParser {
                                 const lineOffset = source.slice(0, start.start).split('\n').length - 1;
                                 const columnOffset = start.start - source.lastIndexOf('\n', start.start - 1) - 1;
                                 const positions = this.positions.get(model);
+                                const modulePosition = this.modulePositions.get(model);
+                                if (modulePosition) {
+                                    modulePosition.offset += start.start;
+                                    modulePosition.line += lineOffset;
+                                    modulePosition.column += columnOffset;
+                                    modulePosition.endColumn += columnOffset;
+                                }
                                 if (positions) {
                                     for (const records of [positions.ports, positions.parameters]) {
                                         for (const [name, record] of records) {

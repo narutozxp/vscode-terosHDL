@@ -99,8 +99,18 @@ export default class VerilogCompletionItemProvider implements CompletionItemProv
         });
         const visible = verilog ? getVisibleCompletionSymbols(symbols, this.scopeCache.scopes, offset) : symbols;
         const savedLines = savedSource?.split('\n');
+        const documentPaths = new Set([document.uri.fsPath, document.uri.toString()]);
+        const activeModule = modules.find(candidate => documentPaths.has(candidate.filePath) &&
+            candidate.start <= offset && offset <= candidate.end);
+        const moduleItemStart = activeModule && activeModule.bodyStart <= offset &&
+            !activeModule.proceduralRanges.some(range => range.start <= offset && offset <= range.end) &&
+            this.statementStart(source, offset, activeModule.bodyStart);
         for (const symbol of visible) {
             if (symbol.type === 'module' && modules.length) { continue; }
+            // A bare identifier at module-item level starts a declaration or an
+            // instantiation type. Existing instance names are only meaningful in
+            // expressions, connections and procedural/hierarchical references.
+            if (symbol.type === 'instance' && moduleItemStart) { continue; }
             const description = symbol.type === 'register' ? 'reg' : symbol.type === 'net' ? 'wire' : symbol.type;
             const metadata = ['port', 'register', 'net'].includes(symbol.type) ? symbol.outlineDetail : undefined;
             const label = metadata ? { label: symbol.name, detail: ' ' + metadata, description } : { label: symbol.name, description };
@@ -114,11 +124,7 @@ export default class VerilogCompletionItemProvider implements CompletionItemProv
             items.push(item);
         }
         for (const module of modules) {
-            const active = modules.find(candidate => candidate.filePath === document.uri.fsPath &&
-                candidate.start <= offset && offset <= candidate.end);
-            const canInstantiate = active && active.bodyStart <= offset &&
-                !active.proceduralRanges.some(range => range.start <= offset && offset <= range.end) &&
-                this.statementStart(source, offset, active.bodyStart);
+            const canInstantiate = moduleItemStart;
             const item = new CompletionItem({
                 label: module.name, detail: canInstantiate ? ' instantiate' : '', description: 'module'
             }, CompletionItemKind.Module);
@@ -191,6 +197,7 @@ export default class VerilogCompletionItemProvider implements CompletionItemProv
             case 'function': return CompletionItemKind.Function;
             case 'module': return CompletionItemKind.Module;
             case 'instance': return CompletionItemKind.Field;
+            case 'member': return CompletionItemKind.Field;
             case 'entity': return CompletionItemKind.Module; //VHDL
             case 'net': return CompletionItemKind.Variable;
             case 'port': return CompletionItemKind.Interface;
@@ -200,6 +207,7 @@ export default class VerilogCompletionItemProvider implements CompletionItemProv
             case 'block': return CompletionItemKind.Module;
             case 'assert': return CompletionItemKind.Variable;   // No idea what to use
             case 'class': return CompletionItemKind.Class;
+            case 'checker': return CompletionItemKind.Interface;
             case 'covergroup': return CompletionItemKind.Class;  // No idea what to use
             case 'enum': return CompletionItemKind.Enum;
             case 'interface': return CompletionItemKind.Interface;
@@ -209,8 +217,10 @@ export default class VerilogCompletionItemProvider implements CompletionItemProv
             case 'process': return CompletionItemKind.Method; //VHDL
             case 'prototype': return CompletionItemKind.Function;
             case 'property': return CompletionItemKind.Property;
+            case 'sequence': return CompletionItemKind.Property;
             case 'struct': return CompletionItemKind.Struct;
             case 'typedef': return CompletionItemKind.TypeParameter;
+            case 'define': return CompletionItemKind.Constant;
             default: return CompletionItemKind.Variable;
         }
     }

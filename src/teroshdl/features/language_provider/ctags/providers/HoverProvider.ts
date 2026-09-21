@@ -26,6 +26,7 @@ import { Ctags, CtagsManager, Symbol } from '../ctags';
 import { Logger, Log_Severity } from '../Logger';
 import { FileSymbolCache } from '../../index/fileCache';
 import { getCompletionScopes, getVisibleCompletionSymbols } from './completionScopes';
+import { getIndexingSettings } from '../../index/settings';
 
 export default class VerilogHoverProvider implements HoverProvider {
     // lang: verilog / systemverilog
@@ -46,15 +47,23 @@ export default class VerilogHoverProvider implements HoverProvider {
         let targetText = document.getText(textRange);
         if (this.cache && document.uri.scheme === 'file') {
             const version = document.version;
-            return this.cache.get(document.uri.fsPath).then(snapshot => {
+            const verilog = ['verilog', 'systemverilog'].includes(document.languageId);
+            const live = verilog && getIndexingSettings().liveParsing;
+            const snapshot = live ? this.cache.getBuffer(document).catch(error => {
+                this.logger.log(`Live hover parsing failed: ${error}`, Log_Severity.Warn);
+                return this.cache.get(document.uri.fsPath);
+            }) : this.cache.get(document.uri.fsPath);
+            return snapshot.then(snapshot => {
                 if (token?.isCancellationRequested || version !== document.version) { return; }
-                const symbols = ['verilog', 'systemverilog'].includes(document.languageId) ?
+                const symbols = verilog ?
                     getVisibleCompletionSymbols(snapshot.symbols, getCompletionScopes(document.getText()), document.offsetAt(position)) : snapshot.symbols;
                 const symbol = symbols.find(symbol => document.languageId === 'vhdl' ?
                     symbol.name.toUpperCase() === targetText.toUpperCase() : symbol.name === targetText);
                 if (!symbol) { return; }
                 const hoverText = new MarkdownString();
-                hoverText.appendCodeblock(snapshot.source.split('\n')[symbol.startPosition.line]?.trim() ?? '', document.languageId);
+                const code = document.getText(new Range(symbol.startPosition,
+                    new Position(symbol.startPosition.line, Number.MAX_VALUE))).trim();
+                hoverText.appendCodeblock(code, document.languageId);
                 return new Hover(hoverText);
             }).catch(error => { this.logger.log(`Hover indexing failed: ${error}`, Log_Severity.Error); return undefined; });
         }

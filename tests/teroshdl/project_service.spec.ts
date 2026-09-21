@@ -55,8 +55,8 @@ describe('Project service discovery and buffer overlays', () => {
     function document(target: string, source: string, version = 1): TextDocument {
         return { uri: vscode.Uri.file(target), version, getText: () => source } as unknown as TextDocument;
     }
-    function setup(projects: any[] = []) {
-        cache = new FileSymbolCache(async () => []);
+    function setup(projects: any[] = [], loadSymbols: (file: string, source: string) => Promise<any[]> = async () => []) {
+        cache = new FileSymbolCache(loadSymbols);
         service = new ProjectLanguageService(cache, {
             get_projects: () => projects, get_selected_project: () => projects[0]
         } as any, { subscriptions: [] } as any, { log: jest.fn() } as any);
@@ -176,5 +176,23 @@ describe('Project service discovery and buffer overlays', () => {
         expect((await service.modules(current)).map(model => model.name).sort()).toEqual(['child', 'top']);
         expect(requests).toHaveBeenCalledTimes(1);
         expect(requests).toHaveBeenCalledWith(current);
+    });
+
+    it('does not run the legacy symbol loader for project modules in live mode', async () => {
+        const top = file('top.sv', 'module top; endmodule');
+        const child = file('child.sv', 'module child(input clk); endmodule');
+        const current = document(top, 'module top; endmodule');
+        const load = jest.fn(async () => []);
+        setup([{ get_name: () => 'project', get_file: () => [top, child].map(name => ({ name })) }], load);
+        const config = GlobalConfigManager.getInstance().get_config();
+        config.general.general.live_parsing = true;
+        GlobalConfigManager.getInstance().set_config(config);
+        expect((await service.modules(current)).map(model => model.name).sort()).toEqual(['child', 'top']);
+        expect(load).not.toHaveBeenCalled();
+
+        config.general.general.live_parsing = false;
+        GlobalConfigManager.getInstance().set_config(config);
+        expect((await service.modules(current)).map(model => model.name).sort()).toEqual(['child', 'top']);
+        expect(load).toHaveBeenCalledTimes(2);
     });
 });

@@ -3,6 +3,8 @@ interface ScopedSymbol {
     type: string;
     parentScope: string;
     startPosition: { line: number };
+    scopeStart?: number;
+    scopeEnd?: number;
 }
 
 export interface CompletionScope {
@@ -119,6 +121,8 @@ export function getVisibleCompletionSymbols<T extends ScopedSymbol>(
     return symbols.filter(symbol => {
         // Design-unit names and preprocessor macros can be referenced across units.
         if (symbol.type === 'define' || (!symbol.parentScope && definitions.has(symbol.type))) { return true; }
+        if (symbol.scopeStart !== undefined && symbol.scopeEnd !== undefined &&
+            (cursorOffset < symbol.scopeStart || cursorOffset >= symbol.scopeEnd)) { return false; }
         const owner = ownerOf(symbol.parentScope);
         if (owner) { return owner === active; }
         // Some parser kinds omit scope; fall back to the declaration's design unit.

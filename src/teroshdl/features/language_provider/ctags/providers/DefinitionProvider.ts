@@ -63,8 +63,7 @@ export default class VerilogDefinitionProvider implements DefinitionProvider {
                 const modules = (await this.project.modules(document)).filter(module => module.name === name);
                 if (token?.isCancellationRequested || document.version !== version) { return []; }
                 return modules.map(module => {
-                    const line = this.cache?.peek(module.filePath)?.source.split('\n')[module.line] ?? '';
-                    const column = Math.max(0, line.indexOf(module.name));
+                    const column = this.cache?.moduleColumn(module) ?? 0;
                     const selection = new Range(new Position(module.line, column), new Position(module.line, column + module.name.length));
                     return { originSelectionRange: word, targetUri: Uri.file(module.filePath),
                         targetRange: selection, targetSelectionRange: selection };

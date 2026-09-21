@@ -40,6 +40,8 @@ export class Symbol {
     isValid: boolean | undefined;
     typeRef?: string;
     outlineDetail?: string;
+    scopeStart?: number;
+    scopeEnd?: number;
     constructor(name: string, type: string, pattern: string, startLine: number, parentScope: string, parentType: string, endLine?: number, isValid?: boolean) {
         this.name = name;
         this.type = type;
@@ -66,6 +68,8 @@ export class Symbol {
         switch (type) {
             case 'constant':
             case 'event':
+            case 'define':
+            case 'member':
             case 'net':
             case 'port':
             case 'register':
@@ -73,6 +77,7 @@ export class Symbol {
             case 'prototype':
             case 'typedef':
             case 'property':
+            case 'sequence':
             case 'assert':
                 return false;
             case 'function':
@@ -81,6 +86,7 @@ export class Symbol {
             case 'block':
             case 'class':
             case 'covergroup':
+            case 'checker':
             case 'enum':
             case 'interface':
             case 'package':
@@ -99,6 +105,7 @@ export class Symbol {
             case 'function': return SymbolKind.Function;
             case 'module': return SymbolKind.Module;
             case 'instance': return SymbolKind.Field;
+            case 'member': return SymbolKind.Field;
             case 'entity': return SymbolKind.Module; //VHDL
             case 'net': return SymbolKind.Variable;
             // Boolean uses a double headed arrow as symbol (kinda looks like a port)
@@ -111,6 +118,7 @@ export class Symbol {
             case 'block': return SymbolKind.Module;
             case 'assert': return SymbolKind.Variable;   // No idea what to use
             case 'class': return SymbolKind.Class;
+            case 'checker': return SymbolKind.Interface;
             case 'covergroup': return SymbolKind.Class;  // No idea what to use
             case 'enum': return SymbolKind.Enum;
             case 'interface': return SymbolKind.Interface;
@@ -120,9 +128,11 @@ export class Symbol {
             case 'process': return SymbolKind.Method; //VHDL
             case 'prototype': return SymbolKind.Function;
             case 'property': return SymbolKind.Property;
+            case 'sequence': return SymbolKind.Property;
             case 'struct': return SymbolKind.Struct;
             case 'alias': return SymbolKind.TypeParameter; //VHDL
             case 'typedef': return SymbolKind.TypeParameter;
+            case 'define': return SymbolKind.Constant;
             default: return SymbolKind.Variable;
         }
     }

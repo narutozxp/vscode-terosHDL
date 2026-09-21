@@ -185,7 +185,7 @@ describe('Project module completion and instantiation', () => {
 });
 
 describe('Unsaved signal completion with live parsing enabled', () => {
-    it('parses virtual buffers with precise columns and does not merge same-path saved tags', async () => {
+    it('parses live file buffers with precise columns and does not merge saved ctags symbols', async () => {
         const config = GlobalConfigManager.getInstance().get_config();
         config.general.general.live_parsing = true;
         GlobalConfigManager.getInstance().set_config(config);
@@ -193,7 +193,7 @@ describe('Unsaved signal completion with live parsing enabled', () => {
         const { BufferLanguageService } = require('../../out/teroshdl/features/language_provider/index/bufferService');
         cache.buffers.dispose(); (cache as any).buffers = new BufferLanguageService(() => {});
         const source = 'module top(input clk); wire added; endmodule';
-        const doc: any = { uri: { scheme: 'untitled', fsPath: '/same.sv', toString: () => 'untitled:/same.sv' },
+        const doc: any = { uri: { scheme: 'file', fsPath: '/same.sv', toString: () => 'file:///same.sv' },
             languageId: 'systemverilog', version: 1, getText: () => source, offsetAt: () => source.indexOf('wire') };
         const peek = jest.spyOn(cache, 'peek').mockReturnValue({ source: '', symbols: [new Symbol('stale_class', 'class', '', 0, '', '')] } as any);
         const saved = jest.spyOn(cache, 'get');
@@ -207,6 +207,55 @@ describe('Unsaved signal completion with live parsing enabled', () => {
             expect(items.some(item => item.insertText === 'added')).toBe(true);
             expect(items.some(item => item.insertText === 'stale_class')).toBe(false);
             expect(peek).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
+        } finally { cache.dispose(); }
+    });
+
+    it('offers an existing instance for a matching prefix typed later in the module', async () => {
+        const config = GlobalConfigManager.getInstance().get_config();
+        config.general.general.live_parsing = true;
+        GlobalConfigManager.getInstance().set_config(config);
+        const cache = new FileSymbolCache(async () => []);
+        const { BufferLanguageService } = require('../../out/teroshdl/features/language_provider/index/bufferService');
+        cache.buffers.dispose(); (cache as any).buffers = new BufferLanguageService(() => {});
+        try {
+            const local = new CompletionProvider({ log() {} } as any, cache);
+            const cases = [
+                { name: 'complete', source: 'module top;\nchild u_instance();\nwire value;\nassign value = u_ins;\nendmodule',
+                    prefix: 'u_ins', expected: 'u_instance' },
+                { name: 'typing', source: 'module top;\nchild u_instance();\nwire value;\nassign value = u_ins\nendmodule',
+                    prefix: 'u_ins', expected: 'u_instance' }
+            ];
+            for (const { name, source, prefix, expected } of cases) {
+                const cursor = source.lastIndexOf(prefix) + prefix.length;
+                const position = {} as any;
+                const doc: any = {
+                    uri: { scheme: 'untitled', fsPath: `/${name}.sv`, toString: () => `untitled:/${name}.sv` },
+                    languageId: 'systemverilog', version: 1, getText: () => source,
+                    offsetAt: () => cursor
+                };
+                const items = await local.provideCompletionItems(doc, position, undefined, undefined);
+                const instance = items.find(item => item.insertText === expected);
+                expect(instance).toBeDefined();
+                expect((instance.label as any).label.startsWith(prefix)).toBe(true);
+                expect((instance.label as any).description).toBe('instance');
+                expect(instance.kind).toBe(CompletionItemKind.Field);
+            }
+
+            const source = `module top;
+wire clk_0, clk_1, rst, sel, clk_out;
+huawei6 u_huawei (
+    .clk0(clk0), .clk1(clk1), .rst(rst), .sel(sel), .clk_out(clk_out)
+);
+u_hua
+endmodule`;
+            const prefix = 'u_hua';
+            const doc: any = {
+                    uri: { scheme: 'untitled', fsPath: '/module-item.sv', toString: () => 'untitled:/module-item.sv' },
+                    languageId: 'systemverilog', version: 1, getText: () => source,
+                    offsetAt: () => source.lastIndexOf(prefix) + prefix.length
+            };
+            const moduleItems = await local.provideCompletionItems(doc, {} as any, undefined, undefined);
+            expect(moduleItems.some(item => item.insertText === 'u_huawei')).toBe(false);
         } finally { cache.dispose(); }
     });
 
