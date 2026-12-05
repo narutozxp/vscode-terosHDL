@@ -17,12 +17,7 @@
 // along with TerosHDL.  If not, see <https://www.gnu.org/licenses/>.
 
 import { LANGUAGE } from 'colibri/common/general';
-import {
-    e_linter_general_linter_vhdl,
-    e_linter_general_linter_verilog,
-    e_linter_general_lstyle_vhdl,
-    e_linter_general_lstyle_verilog
-} from 'colibri/config/config_declaration';
+import { isExternalLinterEnabled } from 'colibri/linter/common';
 import { Linter_manager } from '../linter';
 import { buildTitle, appendMsg, replaceByResult, INTROICON } from './utils';
 
@@ -54,22 +49,17 @@ export async function checkLinter(linterManager: Linter_manager) {
         const msgChecking = `${INTROICON} Checking linter ${linterMode} with ${linterName} for ${languageMsg}. Current configured installation path: ${msgInstallationPath}\n`;
         const msgDisabled = `${INTROICON} Linter ${linterMode} for ${languageMsg} is disabled. Skipping configuration check.\n`;
 
-        const disabledList = [
-            e_linter_general_linter_vhdl.none,
-            e_linter_general_linter_vhdl.disabled,
-            e_linter_general_linter_verilog.disabled,
-            e_linter_general_lstyle_vhdl.disabled,
-            e_linter_general_lstyle_verilog.disabled
-        ];
-
-        msg += disabledList.includes(linterName) ? msgDisabled : msgChecking;
-
-        if (!disabledList.includes(linterName)) {
+        if (isExternalLinterEnabled(linterName)) {
+            msg += msgChecking;
             const result = await linterInstance.checkLinterConfiguration(linterName, linterOptions.path);
             msg = appendMsg(result, msg, 'linter');
             if (!result.successfulConfig) {
                 isOk = false;
             }
+        } else {
+            msg += linterName === 'none' ?
+                `${INTROICON} VHDL-LS handles VHDL syntax diagnostics. Skipping external linter configuration check.\n` :
+                msgDisabled;
         }
 
         msg += '\n\n';

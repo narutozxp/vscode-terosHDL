@@ -22,14 +22,13 @@ import { Multi_project_manager } from '../../colibri/project_manager/multi_proje
 import * as utils from './utils/utils';
 import { LANGUAGE } from '../../colibri/common/general';
 import * as linterManager from '../../colibri/linter/linter';
-import { l_options, LINTER_ERROR_SEVERITY } from '../../colibri/linter/common';
+import { isExternalLinterEnabled, l_options, LINTER_ERROR_SEVERITY, t_linter_name } from '../../colibri/linter/common';
 import {
     e_linter_general_linter_verilog,
     e_linter_general_linter_vhdl,
     e_linter_general_lstyle_verilog,
     e_linter_general_lstyle_vhdl
 } from '../../colibri/config/config_declaration';
-import { get_language_from_extension } from '../../colibri/utils/file_utils';
 import { buildnvcArgs } from '../../colibri/project_manager/tool/nvc/commandBuilder';
 
 enum LINTER_MODE {
@@ -39,9 +38,9 @@ enum LINTER_MODE {
 
 class Linter {
     protected diagnostic_collection = vscode.languages.createDiagnosticCollection();
-    private uri_collections: vscode.Uri[] = [];
     private linter_availability_cache = new Map<string, boolean>();
     private notified_unavailable_linter = new Set<string>();
+    private configGeneration = 0;
 
     public mode: LINTER_MODE;
     private manager: Multi_project_manager;
@@ -66,12 +65,6 @@ class Linter {
             .join(' ');
     }
 
-    private get_linter_cache_key(language: LANGUAGE): string {
-        const linter_name = this.get_linter_name();
-        const options = this.get_options(language);
-        return `${linter_name}|${options.path}`;
-    }
-
     private show_linter_unavailable_message(linter_name: string, installation_path: string) {
         if (linter_name === e_linter_general_linter_vhdl.nvc) {
             const configuredPath = installation_path === '' ? 'PATH del sistema' : installation_path;
@@ -89,28 +82,28 @@ class Linter {
         );
     }
 
-    private async ensure_linter_available(language: LANGUAGE): Promise<boolean> {
-        const linter_name = this.get_linter_name();
-        const options = this.get_options(language);
-        const cacheKey = this.get_linter_cache_key(language);
+    private async ensure_linter_available(linterName: t_linter_name, path: string, isCurrent: () => boolean): Promise<boolean> {
+        const cacheKey = `${linterName}|${path}`;
 
         const cachedAvailability = this.linter_availability_cache.get(cacheKey);
         if (cachedAvailability !== undefined) {
             return cachedAvailability;
         }
 
-        const result = await this.linter.checkLinterConfiguration(linter_name, options.path);
+        const result = await this.linter.checkLinterConfiguration(linterName, path);
+        if (!isCurrent()) { return false; }
         this.linter_availability_cache.set(cacheKey, result.successfulConfig);
 
         if (result.successfulConfig === false && this.notified_unavailable_linter.has(cacheKey) === false) {
             this.notified_unavailable_linter.add(cacheKey);
-            this.show_linter_unavailable_message(linter_name, options.path);
+            this.show_linter_unavailable_message(linterName, path);
         }
 
         return result.successfulConfig;
     }
 
     public clear_linter_availability_cache() {
+        this.configGeneration++;
         this.linter_availability_cache.clear();
         this.notified_unavailable_linter.clear();
     }
@@ -197,15 +190,6 @@ class Linter {
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Lint
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-    refresh_lint() {
-        try {
-            for (let i = 0; i < this.uri_collections.length; ++i) {
-                this.lint_from_uri(this.uri_collections[i]);
-            }
-        }
-        catch (e) { /* empty */ }
-    }
-
     public check_lang(document_lang:LANGUAGE) :boolean{
         if (document_lang === this.lang){
             return true;
@@ -218,12 +202,7 @@ class Linter {
     }
 
     public async lint(doc: vscode.TextDocument, use_document_text = false) {
-        const linter_name = this.get_linter_name();
-
-        if (linter_name === 'none' || linter_name === 'disabled') {
-            return;
-        }
-        if (doc === undefined) {
+        if (!doc || doc.isClosed) {
             return;
         }
 
@@ -231,19 +210,29 @@ class Linter {
         if (this.check_lang(lang) === false) {
             return;
         }
-        if (await this.ensure_linter_available(lang) === false) {
-            this.diagnostic_collection.set(doc.uri, []);
+        const linter_name = this.get_linter_name();
+        if (!isExternalLinterEnabled(linter_name)) {
+            this.diagnostic_collection.delete(doc.uri);
             return;
         }
-        let current_path = doc.uri.fsPath;
-        
-        //Save the uri linted
-        this.add_uri_to_collections(doc.uri);
 
+        const generation = this.configGeneration;
+        const version = doc.version;
+        const isCurrent = () => !doc.isClosed && doc.version === version &&
+            this.configGeneration === generation && this.get_linter_name() === linter_name;
         const options = this.get_options(lang);
+        const available = await this.ensure_linter_available(linter_name, options.path, isCurrent);
+        if (!isCurrent()) { return; }
+        if (!available) {
+            this.diagnostic_collection.delete(doc.uri);
+            return;
+        }
+
+        const current_path = doc.uri.fsPath;
         const errors = use_document_text || doc.isDirty
             ? await this.linter.lint_from_code(linter_name, doc.getText(), options, current_path)
             : await this.linter.lint_from_file(linter_name, current_path, options);
+        if (!isCurrent()) { return; }
 
         let diagnostics: vscode.Diagnostic[] = [];
         for (var i = 0; i < errors.length; ++i) {
@@ -265,47 +254,6 @@ class Linter {
             });
         }
         this.diagnostic_collection.set(doc.uri, diagnostics);
-    }
-
-    async lint_from_uri(uri: vscode.Uri, empty: boolean = false) {
-        let current_path = uri.fsPath;
-        const linter_name = this.get_linter_name();
-
-        const lang = get_language_from_extension(current_path);
-        if (await this.ensure_linter_available(lang) === false) {
-            this.diagnostic_collection.set(uri, []);
-            return;
-        }
-
-        let errors = await this.linter.lint_from_file(linter_name, current_path, this.get_options(lang));
-        let diagnostics: vscode.Diagnostic[] = [];
-        if (empty === true 
-            || linter_name === e_linter_general_linter_vhdl.none
-            || linter_name === e_linter_general_linter_vhdl.disabled
-        ) {
-            this.diagnostic_collection.set(uri, diagnostics);
-            return;
-        }
-
-        for (var i = 0; i < errors.length; ++i) {
-            const line = errors[i].location.position[0];
-            let col = errors[i].location.position[1];
-            let code = "";
-            if (errors[i].code !== undefined) {
-                code = errors[i].code;
-            }
-            else {
-                code = errors[i].severity;
-            }
-            diagnostics.push({
-                severity: this.get_severity(errors[i].severity),
-                range: new vscode.Range((+line), (+col), (+line), Number.MAX_VALUE),
-                message: errors[i]['description'],
-                code: code,
-                source: `ZHDL: ${linter_name}`
-            });
-        }
-        this.diagnostic_collection.set(uri, diagnostics);
     }
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -331,27 +279,6 @@ class Linter {
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     public remove_file_diagnostics(doc: vscode.TextDocument) {
         this.diagnostic_collection.delete(doc.uri);
-        for (let i = 0; i < this.uri_collections.length; ++i) {
-            if (doc.uri === this.uri_collections[i]) {
-                this.uri_collections.splice(i, 1);
-                break;
-            }
-        }
-    }
-
-    add_uri_to_collections(uri: vscode.Uri) {
-        for (let i = 0; i < this.uri_collections.length; ++i) {
-            if (uri === this.uri_collections[i]) {
-                return;
-            }
-        }
-        this.uri_collections.push(uri);
-    }
-
-    remove_all() {
-        for (let i = 0; i < this.uri_collections.length; ++i) {
-            this.lint_from_uri(this.uri_collections[i], true);
-        }
     }
 }
 
@@ -367,20 +294,22 @@ export class Linter_manager {
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Constructor
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-    constructor(context: vscode.ExtensionContext, manager: Multi_project_manager) {
+    constructor(context: vscode.ExtensionContext, manager: Multi_project_manager, refreshServerDiagnostics: () => void) {
 
         this.manager = manager;
 
-        vscode.commands.registerCommand(`zhdl.linter.refresh`, () => this.refresh_lint());
-        vscode.commands.registerCommand(`zhdl.config.change_config`, () => {
-            this.clear_linter_availability_cache();
-            this.refresh_lint();
-        });
-
-        vscode.workspace.onDidOpenTextDocument((e) => this.lint(e));
-        vscode.workspace.onDidChangeTextDocument((e) => this.schedule_lint(e));
-        vscode.workspace.onDidSaveTextDocument((e) => this.lint(e));
-        vscode.workspace.onDidCloseTextDocument((e) => this.remove_file_diagnostics(e));
+        context.subscriptions.push(
+            vscode.commands.registerCommand('zhdl.linter.refresh', () => this.refresh_lint()),
+            vscode.commands.registerCommand('zhdl.config.change_config', () => {
+                this.clear_linter_availability_cache();
+                refreshServerDiagnostics();
+                return this.refresh_lint();
+            }),
+            vscode.workspace.onDidOpenTextDocument(doc => { void this.lint(doc); }),
+            vscode.workspace.onDidChangeTextDocument(event => this.schedule_lint(event)),
+            vscode.workspace.onDidSaveTextDocument(doc => { void this.lint(doc); }),
+            vscode.workspace.onDidCloseTextDocument(doc => this.remove_file_diagnostics(doc))
+        );
 
         this.vhdlErrorLinter = new Linter(LINTER_MODE.ERRORS, LANGUAGE.VHDL, manager);
         this.verilogErrorLinter = new Linter(LINTER_MODE.ERRORS, LANGUAGE.VERILOG, manager);
@@ -392,11 +321,7 @@ export class Linter_manager {
         this.linter_list.push(this.vhdlStyleLinter);
         this.linter_list.push(this.verilogStyleLinter);
 
-        this.lint_active_document();
-
-        // this.linter_list.forEach(linter_inst => {
-        //     linter_inst.refresh_lint();
-        // });
+        void this.refresh_lint();
     }
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -411,10 +336,8 @@ export class Linter_manager {
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Lint
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-    async lint(doc: vscode.TextDocument) {
-        this.linter_list.forEach(linter => {
-            linter.lint(doc);
-        }); 
+    async lint(doc: vscode.TextDocument, useDocumentText = false) {
+        await Promise.all(this.linter_list.map(linter => linter.lint(doc, useDocumentText)));
     }
 
     private schedule_lint(event: vscode.TextDocumentChangeEvent) {
@@ -430,18 +353,14 @@ export class Linter_manager {
 
         const timeout = setTimeout(() => {
             this.lint_timeout_by_uri.delete(uri);
-            this.linter_list.forEach(linter => {
-                linter.lint(event.document, true);
-            });
+            void this.lint(event.document, true);
         }, 250);
 
         this.lint_timeout_by_uri.set(uri, timeout);
     }
 
     async refresh_lint() {
-        this.linter_list.forEach(linter => {
-            linter.refresh_lint();
-        }); 
+        await Promise.all(vscode.workspace.textDocuments.map(doc => this.lint(doc)));
     }
 
     private clear_linter_availability_cache() {
@@ -450,12 +369,4 @@ export class Linter_manager {
         });
     }
 
-    lint_active_document() {
-        let open_files = vscode.workspace.textDocuments;
-
-        for (let i = 0; i < open_files.length; i++) {
-            const document = open_files[i];
-            this.lint(document);
-        }
-    }
 }

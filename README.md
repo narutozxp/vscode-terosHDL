@@ -8,13 +8,11 @@
 
 A VS Code extension for ASIC and FPGA development, with Verilog, SystemVerilog and VHDL editing, project management and tool integration.
 
-## Version 8.0.11
+## Version 8.0.12
 
-- Live Verilog/SystemVerilog parsing now keeps completion, Hover and dirty-buffer Outline in sync with unsaved edits.
-- Live symbols include modules, ports, signals, instances, parameters, macros, functions, tasks, classes, typedefs and common SystemVerilog declarations.
-- Cross-file module, parameter and port completion uses current interfaces from other open project files.
-- The offline VSIX is smaller while retaining the parsers, Webview assets and bundled tools needed at runtime.
-- Live parsing remains experimental and disabled by default while large real-world projects receive further testing.
+- Verilog and SystemVerilog integer hovers show decimal, hexadecimal, octal and binary values in a compact table.
+- ZHDL appears once in the VS Code formatter picker and uses the backend selected in ZHDL settings.
+- Setting a syntax or style checker to **Disabled** skips that check and clears its existing diagnostics.
 
 ## Features
 
@@ -74,9 +72,27 @@ Current limitations:
 
 Disable live parsing to restore the saved-file indexing behavior.
 
+## Number hover
+
+Hover anywhere on a Verilog or SystemVerilog integer literal, including plain numbers such as `123` and sized literals such as `8'shFF`. The popup shows the literal's width and signedness, then lists its representations.
+
+| Base | Value for `8'shFF` |
+|---|---|
+| Decimal (unsigned) | `255` |
+| Decimal (signed) | `-1` |
+| Hexadecimal | `0xFF` |
+| Octal | `0o377` |
+| Binary | `0b1111_1111` |
+
+Matching signed and unsigned decimal values share one row. Binary digits are padded to the displayed width and grouped by four. The conversion uses the literal's bits before assignment. Values containing `X` or `Z` show an explanation, and fill literals such as `'1` show that their width comes from context. An ellipsis marks shortened values.
+
+## Formatting
+
+Choose the backend under **Open Global Settings Menu → Formatter → General**. Verilog and SystemVerilog support iStyle, S3SV and Verible. VHDL supports Standalone and VSG. Select **ZHDL** in VS Code's **Format Document With…** picker. Both whole document and selection formatting use the backend configured in ZHDL.
+
 ## Lint updates
 
-Once a linter is configured and enabled, opening, editing and saving a file can refresh diagnostics. External lint tools generally process the complete content, so their runtime is separate from live Tree-sitter completion.
+Configure syntax and style checks independently under **Open Global Settings Menu → Linter → General**. Select **Disabled** for the check you want to turn off. Saving settings clears that check's diagnostics. Enabled checks can refresh when you open, edit or save a file.
 
 ## Offline use
 

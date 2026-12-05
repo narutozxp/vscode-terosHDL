@@ -4,11 +4,19 @@ import { Verilbe_lsp } from '../../src/teroshdl/features/language_provider/lsp/v
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { getConfig } from '../../src/teroshdl/features/utils/utils';
 
 jest.mock('vscode', () => ({ commands: { registerCommand: jest.fn() } }), { virtual: true });
-jest.mock('vscode-languageclient/node', () => ({
-    LanguageClient: jest.fn(), RevealOutputChannelOn: { Never: 0 }
-}));
+jest.mock('../../src/teroshdl/features/utils/utils', () => ({ getConfig: jest.fn() }));
+jest.mock('vscode-languageclient/node', () => {
+    const protocol = jest.requireActual('vscode-languageserver-protocol');
+    return {
+        ...protocol,
+        DynamicFeature: { is: feature => feature.registrationType !== undefined },
+        LanguageClient: jest.fn(),
+        RevealOutputChannelOn: { Never: 0 }
+    };
+});
 
 describe('Verible capabilities and outline integration', () => {
     it('ignores old directories without a runnable server binary', () => {
@@ -41,5 +49,41 @@ describe('Verible capabilities and outline integration', () => {
         expect(server.supportsHover()).toBe(hoverProvider);
         const clientOptions = (LanguageClient as unknown as jest.Mock).mock.calls.slice(-1)[0][3];
         expect(clientOptions.middleware.provideDocumentSymbols()).toEqual([]);
+    });
+
+    it('keeps formatting with ZHDL and only publishes Verible diagnostics when lint is enabled', async () => {
+        const Client = LanguageClient as unknown as jest.Mock;
+        const registered: string[] = [];
+        const clear = jest.fn();
+        Client.prototype.registerFeature = feature => { registered.push(feature.registrationType.method); };
+        Client.mockImplementation(function () {
+            for (const method of ['textDocument/formatting', 'textDocument/rangeFormatting', 'textDocument/onTypeFormatting',
+                'textDocument/diagnostic', 'textDocument/definition']) {
+                this.registerFeature({ registrationType: { method } });
+            }
+            this.start = async () => undefined;
+            this.diagnostics = { clear };
+        });
+        const config = { linter: { general: { linter_verilog: 'icarus' } } };
+        (getConfig as jest.Mock).mockReturnValue(config);
+        const context = { subscriptions: [], asAbsolutePath: (file: string) => file } as unknown as ExtensionContext;
+        const server = new Verilbe_lsp(context, undefined, '/project/filelist');
+        jest.spyOn(server, 'check_run').mockResolvedValue(true);
+        jest.spyOn(server, 'embeddedVersion').mockReturnValue('test-version');
+        await server.run();
+        expect(registered).toEqual(['textDocument/definition']);
+
+        const options = Client.mock.lastCall[3];
+        const next = jest.fn();
+        const uri = 'file:///project/top.sv';
+        const diagnostics = [{ message: 'syntax error' }];
+        options.middleware.handleDiagnostics(uri, diagnostics, next);
+        expect(next).toHaveBeenLastCalledWith(uri, diagnostics);
+
+        config.linter.general.linter_verilog = 'disabled';
+        server.refreshDiagnosticSettings();
+        expect(clear).toHaveBeenCalledTimes(1);
+        options.middleware.handleDiagnostics(uri, diagnostics, next);
+        expect(next).toHaveBeenLastCalledWith(uri, []);
     });
 });

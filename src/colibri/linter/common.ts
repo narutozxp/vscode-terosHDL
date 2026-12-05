@@ -28,6 +28,11 @@ export enum LINTER_MODE {
 export type t_linter_name = cfg.e_linter_general_linter_vhdl | cfg.e_linter_general_linter_verilog |
     cfg.e_linter_general_lstyle_vhdl | cfg.e_linter_general_lstyle_verilog;
 
+/** The VHDL "none" setting delegates diagnostics to VHDL-LS. */
+export function isExternalLinterEnabled(name: t_linter_name): boolean {
+    return name !== 'disabled' && name !== 'none';
+}
+
 /** Linter severity of error */
 export enum LINTER_ERROR_SEVERITY {
     ERROR = "error",

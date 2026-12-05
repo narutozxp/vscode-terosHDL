@@ -171,7 +171,8 @@ export class Teroshdl {
     }
 
     private init_linter() {
-        return new Linter_manager(this.context, this.manager);
+        return new Linter_manager(this.context, this.manager,
+            () => this.languageProviderManager.refreshDiagnosticSettings());
     }
 
     private init_formatter() {

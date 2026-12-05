@@ -34,7 +34,9 @@ import { Nvc } from "./nvc";
 export class Linter {
 
     private get_linter(linter_name: common.t_linter_name) {
-
+        if (!common.isExternalLinterEnabled(linter_name)) {
+            return undefined;
+        }
         if (linter_name === cfg.e_linter_general_linter_vhdl.ghdl) {
             return new Ghdl();
         }
@@ -72,12 +74,17 @@ export class Linter {
 
     parse_output(linter_name: common.t_linter_name, output: string, file: string): common.l_error[] {
         const linter = this.get_linter(linter_name);
-        const errors = linter.parse_output(output, file);
-        return errors;
+        return linter?.parse_output(output, file) ?? [];
     }
 
     async checkLinterConfiguration(linterName: common.t_linter_name, installationPath: string): Promise<BinaryCheck> {
         const linter = this.get_linter(linterName);
+        if (!linter) {
+            return {
+                displayName: linterName, binaryPath: '', messageList: [],
+                successfulFind: false, successfulConfig: true
+            };
+        }
         return await linter.checkLinterConfiguration(installationPath);
     }
 
@@ -88,8 +95,7 @@ export class Linter {
      */
     async lint_from_file(linter_name: common.t_linter_name, file: string, options: common.l_options) {
         const linter = this.get_linter(linter_name);
-        const errors = await linter.lint_from_file(file, options);
-        return errors;
+        return await linter?.lint_from_file(file, options) ?? [];
     }
 
     /**
@@ -100,16 +106,14 @@ export class Linter {
     async lint_from_code(linter_name: common.t_linter_name, code: string, options: common.l_options,
         source_file_path = "") {
         const linter = this.get_linter(linter_name);
-        const errors = await linter.lint_from_code(code, options, source_file_path);
-        return errors;
+        return await linter?.lint_from_code(code, options, source_file_path) ?? [];
     }
 
     async lint_from_project(file_path: string, prj_file_list: t_file[],
         linter_name: common.t_linter_name, options: common.l_options): Promise<common.l_error[]> {
 
         const linter = this.get_linter(linter_name);
-        const errors = await linter.lint_from_project(file_path, prj_file_list, options);
-        return errors;
+        return await linter?.lint_from_project(file_path, prj_file_list, options) ?? [];
     }
 
 }

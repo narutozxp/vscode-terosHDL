@@ -58,6 +58,7 @@ node --trace-warnings --experimental-vm-modules node_modules/.bin/jest \
 | `ProjectLanguageService` | Project discovery plus unsaved open-file overlays |
 | Completion provider | Keywords, visible symbols, module instantiation snippets, named parameters/ports and hierarchical ports |
 | Hover provider | Visible declaration lookup from the live snapshot, with saved ctags fallback after live parse failure |
+| Number hover provider | Integer literal conversion from the current editor line, independent of the symbol index and live parsing setting |
 | Definition provider | Generic saved symbols from ctags and cross-file module locations from Tree-sitter module models |
 | Document symbol provider | Saved ctags Outline for clean files and live symbols for dirty or virtual buffers |
 
@@ -209,6 +210,14 @@ Detailed architectural measurements and limitations are recorded in [docs/live_p
 - Virtual and remote documents have a local live snapshot but project discovery and saved-file reads remain file-system oriented.
 - Large multi-project memory budgets, cache eviction and task priorities are not implemented.
 - Missing or incompatible parser WASM resources can only fall back where a saved-file path exists.
+
+## Number hover, formatting and diagnostics
+
+- The Verilog number hover reads the literal under the cursor and computes its fixed-width bit pattern with `BigInt`. The presentation layer groups binary digits by four, displays both decimal interpretations when they differ, and shortens long display values with an ellipsis. X/Z digits and context-sized fill literals have their own messages.
+- `Formatter_manager` registers whole-document and range formatting under ZHDL. Both read the configured backend at request time. The Verible language client skips formatting registration, which keeps the picker to one ZHDL entry.
+- The Linter manager uses the same document path for opening, editing, saving and refreshing. A disabled check clears its diagnostic collection entry before probing any tool. The configuration generation and document version protect against stale results. The language clients also filter and clear syntax diagnostics based on the active lint setting. The VHDL setting stored as `none` selects VHDL-LS.
+
+The regression suites exercise literal conversion, the generated Hover table, formatter backend selection and disabling a check while a lint job is in progress.
 
 ## Packaging and offline validation
 

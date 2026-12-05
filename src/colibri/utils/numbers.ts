@@ -26,16 +26,7 @@ export type result_t = {
     is_ok: boolean;
 }
 
-export function hdl_hover(txt: string, lang: LANGUAGE) {
-    if (lang === LANGUAGE.VHDL) {
-        return vhdl_hover(txt);
-    }
-    else {
-        return verilog_hover(txt);
-    }
-}
-
-function vhdl_hover(leading_text: string): result_t {
+export function vhdlHover(leading_text: string): result_t {
     const result: result_t = {
         signed_n: 0,
         unsigned_n: 0,
@@ -104,69 +95,66 @@ function vhdl_hover(leading_text: string): result_t {
     return result;
 }
 
-function verilog_hover(leading_text: string): result_t {
-    const result: result_t = {
-        signed_n: 0,
-        unsigned_n: 0,
-        is_multi: false,
-        is_ok: false
-    };
+export type VerilogNumber =
+    | { kind: 'integer'; width: number; explicitWidth: boolean; isSigned: boolean; unsigned: bigint; signed: bigint }
+    | { kind: 'fill'; bit: string }
+    | { kind: 'unknown' };
 
-    if (/h[0-9a-fA-F_]+/g.test(leading_text)) {
-        const regex = /h([0-9a-fA-F_]+)/g;
-        const number = regex.exec(leading_text.replace(/_/g, ''));
-        if (number === null || number[1] === null) {
-            return result;
-        }
-        const x = parseInt(number[1], 16);
-        const x1 = eval_signed_hex(number[1], x);
-        if (x === x1) {
-            result.unsigned_n = x;
-            result.is_ok = true;
-        } else {
-            result.unsigned_n = x;
-            result.signed_n = x1;
-            result.is_ok = true;
-            result.is_multi = true;
-        }
+const bases = { b: ['0b', /^[01xz?][01xz?_]*$/], o: ['0o', /^[0-7xz?][0-7xz?_]*$/],
+    d: ['', /^(?:[0-9][0-9_]*|[xz?]_*)$/], h: ['0x', /^[0-9a-fxz?][0-9a-fxz?_]*$/] } as const;
+
+// Match complete numeric candidates, along with tokens that could contain numeric text.
+const verilogTokens = new RegExp([
+    /\/\/.*|\/\*.*?(?:\*\/|$)/.source,
+    /"(?:\\.|[^"\\])*(?:"|$)|\\\S+/.source,
+    /`?[a-z_$][\w$]*/.source,
+    /(?:[0-9][0-9_]*[ \t]*)?'(?:s?[bodh][ \t]*[\w$?]+|[01xz](?![\w$]))/.source,
+    /[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:e[+-]?[0-9][0-9_]*)?[\w$]*/.source
+].join('|'), 'gi');
+
+export function verilogNumberAt(line: string, column: number):
+    { start: number; end: number; literal: string; value: VerilogNumber } | undefined {
+    for (const match of line.matchAll(verilogTokens)) {
+        const start = match.index;
+        if (start > column) { return; }
+        const literal = match[0];
+        const end = start + literal.length;
+        if (column >= end) { continue; }
+        const value = parseVerilogNumber(literal);
+        return value && { start, end, literal, value };
     }
-    else if (/b[0-1_]+/g.test(leading_text)) {
-        const regex = /b([0-1_]+)/g;
-        const number = regex.exec(leading_text.replace(/_/g, ''));
-        if (number === null || number[1] === null) {
-            return result;
-        }
-        const x = parseInt(number[1], 2);
-        const x1 = eval_signed_bin(number[1], x);
-        if (x === x1) {
-            result.unsigned_n = x;
-            result.is_ok = true;
-        } else {
-            result.unsigned_n = x;
-            result.signed_n = x1;
-            result.is_ok = true;
-            result.is_multi = true;
-        }
-    }
-    else if (/o[0-8_]+/g.test(leading_text)) {
-        const regex = /o([0-7_]+)/g;
-        const number = regex.exec(leading_text.replace(/_/g, ''));
-        if (number === null || number[1] === null) {
-            return result;
-        }
-        const x = parseInt(number[1], 8);
-        const x1 = eval_signed_oct(number[1], x);
-        if (x === x1) {
-            result.unsigned_n = x;
-            result.is_ok = true;
-        } else {
-            result.unsigned_n = x;
-            result.signed_n = x1;
-            result.is_ok = true;
-            result.is_multi = true;
-        }
-    }
-    return result;
+}
+
+export function parseVerilogNumber(literal: string): VerilogNumber | undefined {
+    const text = literal.toLowerCase();
+    if (/^'[01xz]$/.test(text)) { return { kind: 'fill', bit: text[1] }; }
+
+    const based = /^(?:([1-9][0-9_]*)[ \t]*)?'(s?)([bodh])[ \t]*([\w?]+)$/.exec(text);
+    const plainDecimal = /^[0-9][0-9_]*$/.test(text);
+    if (!based && !plainDecimal) { return; }
+
+    const explicitWidth = !!based?.[1];
+    const widthLimit = 65536;
+    const writtenWidth = explicitWidth ? Number(based[1].replace(/_/g, '')) : 0;
+    if (writtenWidth > widthLimit) { return; }
+
+    const [prefix, validDigits] = bases[based?.[3] ?? 'd'];
+    const digits = based?.[4] ?? text;
+    if (!validDigits.test(digits)) { return; }
+    if (/[xz?]/.test(digits)) { return { kind: 'unknown' }; }
+
+    const clean = digits.replace(/_/g, '').replace(/^0+(?=.)/, '');
+    if (clean.length > widthLimit) { return; }
+    const integer = BigInt(prefix + clean);
+    const isSigned = plainDecimal || based[2] === 's';
+    const width = explicitWidth ? writtenWidth : Math.max(32, integer.toString(2).length + Number(plainDecimal));
+    if (width > widthLimit) { return; }
+
+    return {
+        kind: 'integer', width, explicitWidth, isSigned,
+        unsigned: BigInt.asUintN(width, integer),
+        signed: BigInt.asIntN(width, integer)
+    };
 }
 
 function normalize(txt: string): string {

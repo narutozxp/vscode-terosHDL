@@ -196,6 +196,11 @@ export class LanguageProviderManager {
         }
     }
 
+    public refreshDiagnosticSettings(): void {
+        this.rusthdl?.refreshDiagnosticSettings();
+        this.verible?.refreshDiagnosticSettings();
+    }
+
     public async deactivate() {
         if (this.rusthdl !== undefined) {
             await this.rusthdl.deactivate();

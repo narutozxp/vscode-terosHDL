@@ -177,13 +177,11 @@ export class Config_manager {
                     switch (message.command) {
                         case 'set_config':
                             await this.setConfig(message.config);
-                            this.sendChangeConfigCommand();
                             await this.showSavedMessage();
                             this.emitSaveSettings();
                             return;
                         case 'set_config_and_close':
                             await this.setConfigAndClose(message.config);
-                            this.sendChangeConfigCommand();
                             await this.showSavedMessage();
                             this.emitSaveSettings();
                             return;
@@ -264,15 +262,14 @@ export class Config_manager {
     }
 
     private async loadConfigFromFile(): Promise<void> {
-        vscode.window.showOpenDialog({ title: "Load ZHDL Settings", canSelectMany: false }).then((value) => {
+        vscode.window.showOpenDialog({ title: "Load ZHDL Settings", canSelectMany: false }).then(async (value) => {
             if (value === undefined) {
                 return;
             }
             const path_norm = utils.normalize_path(value[0].fsPath);
             const file_content = read_file_sync(path_norm);
             const config = JSON.parse(file_content);
-            this.setConfig(config);
-            this.updateWebConfig("");
+            await this.setConfig(config);
             vscode.window.showInformationMessage(`Settings loaded ${this.getMessageAlert()}`);
         });
     }
@@ -312,6 +309,7 @@ export class Config_manager {
                 this.currentConfig = project.get_config();
             }
         }
+        this.sendChangeConfigCommand();
         await this.updateWebConfig("");
     }
 

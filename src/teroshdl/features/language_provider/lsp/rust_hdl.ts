@@ -79,7 +79,12 @@ export class Rusthdl_lsp {
         // Options to control the language client
         let clientOptions: LanguageClientOptions = {
             documentSelector: [{ scheme: 'file', language: 'vhdl' }],
-            revealOutputChannelOn: RevealOutputChannelOn.Never
+            revealOutputChannelOn: RevealOutputChannelOn.Never,
+            middleware: {
+                handleDiagnostics: (uri, diagnostics, next) => {
+                    next(uri, this.lintEnabled() ? diagnostics : []);
+                }
+            }
         };
 
         // Create the language client
@@ -124,6 +129,14 @@ export class Rusthdl_lsp {
         await this.client.stop(1000);
     }
 
+    private lintEnabled(): boolean {
+        return utils.getConfig(this.manager).linter.general.linter_vhdl === e_linter_general_linter_vhdl.none;
+    }
+
+    public refreshDiagnosticSettings(): void {
+        if (!this.lintEnabled()) { this.client?.diagnostics?.clear(); }
+    }
+
     embeddedVersion(languageServerDir: string): string {
         try {
             return fs.readdirSync(languageServerDir).reduce((version: string, dir: string) => {
@@ -139,10 +152,8 @@ export class Rusthdl_lsp {
     }
 
     getServerOptionsEmbedded(context: ExtensionContext) {
-        const config = utils.getConfig(this.manager);
-        const linter_name = config.linter.general.linter_vhdl;
         let args: string[] = [];
-        if (linter_name !== e_linter_general_linter_vhdl.none) {
+        if (!this.lintEnabled()) {
             args = ['--no-lint'];
         }
         args.push('--silent');

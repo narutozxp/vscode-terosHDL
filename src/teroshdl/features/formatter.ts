@@ -25,9 +25,6 @@ import { globalLogger } from '../logger';
 import { LANGUAGE } from 'colibri/common/general';
 import * as FormatterManager from 'colibri/formatter/formatter';
 
-let formatter_vhdl: Formatter | undefined = undefined;
-let formatter_verilog: Formatter | undefined = undefined;
-
 class Formatter {
 
     private manager: Multi_project_manager;
@@ -152,104 +149,43 @@ class Formatter {
 }
 
 export class Formatter_manager {
-    private manager: Multi_project_manager;
-    public formatterVhdl: Formatter | undefined;
-    public formatterVerilog: Formatter | undefined;
+    public readonly formatterVhdl: Formatter;
+    public readonly formatterVerilog: Formatter;
 
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     // Constructor
     ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     constructor(context: vscode.ExtensionContext, manager: Multi_project_manager) {
-        this.manager = manager;
+        this.formatterVhdl = new Formatter(LANGUAGE.VHDL, manager);
+        this.formatterVerilog = new Formatter(LANGUAGE.VERILOG, manager);
 
-        formatter_vhdl = new Formatter(LANGUAGE.VHDL, manager);
-        formatter_verilog = new Formatter(LANGUAGE.VERILOG, manager);
-
-        this.formatterVerilog = formatter_verilog;
-        this.formatterVhdl = formatter_vhdl;
-
-        const disposable = vscode.languages.registerDocumentFormattingEditProvider(
-            [{ scheme: "file", language: "vhdl" }, { scheme: "file", language: "verilog" },
-            { scheme: "file", language: "systemverilog" }],
-            { provideDocumentFormattingEdits }
-        );
-        context.subscriptions.push(disposable);
+        const selector = [{ scheme: 'file', language: 'vhdl' }, { scheme: 'file', language: 'verilog' },
+            { scheme: 'file', language: 'systemverilog' }];
         context.subscriptions.push(
+            vscode.languages.registerDocumentFormattingEditProvider(selector, {
+                provideDocumentFormattingEdits: (document, _options, token) =>
+                    this.format(document, getDocumentRange(document), token)
+            }),
+            vscode.languages.registerDocumentRangeFormattingEditProvider(selector, {
+                provideDocumentRangeFormattingEdits: (document, range, _options, token) =>
+                    this.format(document, range, token)
+            }),
             vscode.commands.registerCommand(
                 'zhdl.format',
-                async () => {
-                    vscode.commands.executeCommand("editor.action.format");
-                }
+                () => vscode.commands.executeCommand('editor.action.format')
             )
         );
     }
-}
 
-async function provideDocumentFormattingEdits(document: vscode.TextDocument, options: vscode.FormattingOptions,
-    token: vscode.CancellationToken): Promise<vscode.TextEdit[]> {
+    private async format(document: vscode.TextDocument, range: vscode.Range,
+        token: vscode.CancellationToken): Promise<vscode.TextEdit[]> {
+        if (token.isCancellationRequested) { return []; }
 
-    const edits: vscode.TextEdit[] = [];
-    if (formatter_verilog === undefined || formatter_vhdl === undefined){
-        return edits;
-    }
-
-    //Get document code
-    let code_document: string = document.getText();
-    let selection_document = getDocumentRange(document);
-
-    //Get selected text
-    let editor = vscode.window.activeTextEditor;
-    let selection_selected_text;
-    let code_selected_text: string = '';
-    if (editor !== undefined) {
-        selection_selected_text = editor.selection;
-        code_selected_text = editor.document.getText(editor.selection);
-    }
-
-    //Code to format
-    let format_mode_selection: boolean = false;
-    let code_to_format: string = '';
-    let selection_to_format;
-    if (code_selected_text !== '') {
-        let init: number = utils.line_index_to_character_index(selection_selected_text._start._line,
-            selection_selected_text._start._character, code_document);
-        let end: number = utils.line_index_to_character_index(selection_selected_text._end._line,
-            selection_selected_text._end._character, code_document);
-        let selection_add: string = "#$$#colibri#$$#" + code_selected_text + "%%!!teros!!%%";
-        code_to_format = utils.replace_range(code_document, init, end, selection_add);
-        format_mode_selection = true;
-
-        code_to_format = code_selected_text;
-        selection_to_format = selection_selected_text;
-    }
-    else {
-        code_to_format = code_document;
-        selection_to_format = selection_document;
-    }
-
-    let code_format: string;
-    let sucessful = false;
-    if (document.languageId === "vhdl") {
-        const result = await formatter_vhdl.format(code_to_format);
-        code_format = result.code_formatted;
-        sucessful = result.successful;
-    }
-    else {
-        const result = await formatter_verilog.format(code_to_format);
-        code_format = result.code_formatted;
-        sucessful = result.successful;
-    }
-    //Error
-    if (sucessful === false) {
-        return edits;
-    }
-    else {
-        const replacement = vscode.TextEdit.replace(
-            selection_to_format,
-            code_format
-        );
-        edits.push(replacement);
-        return edits;
+        const version = document.version;
+        const formatter = document.languageId === 'vhdl' ? this.formatterVhdl : this.formatterVerilog;
+        const result = await formatter.format(document.getText(range));
+        if (!result.successful || token.isCancellationRequested || version !== document.version) { return []; }
+        return [vscode.TextEdit.replace(range, result.code_formatted)];
     }
 }
 
